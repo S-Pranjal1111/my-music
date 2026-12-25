@@ -28,6 +28,14 @@ const saveSong = s => tx(['songs'], 'readwrite', t => { t.objectStore('songs').p
 
 let playlists = [], songs = new Map(), openId = null;
 const plById = id => playlists.find(p => p.id === id);
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base', ignorePunctuation: true });
+function sortSongs(p) {   // A to Z, and keep an unshuffled queue in the same order
+  p.songIds.sort((a, b) => byName.compare(songs.get(a)?.name || '', songs.get(b)?.name || ''));
+  if (q.listId !== p.id || shuffle) return;
+  const id = currentId();
+  q.order = [...p.songIds]; q.pos = q.order.indexOf(id);
+  prepareNext();
+}
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 /* ---------- small helpers ---------- */
@@ -173,7 +181,7 @@ async function songMenu(p, s) {
   const a = await menu(s.name, [['rename', 'Rename song'], ['remove', 'Remove from playlist', true]]);
   if (a === 'rename') {
     const n = await askName('Rename song', s.name, 'Save');
-    if (n) { s.name = n; await saveSong(s); render(); paintPlayer(); }
+    if (n) { s.name = n; await saveSong(s); playlists.forEach(sortSongs); render(); paintPlayer(); }
   } else if (a === 'remove') {
     p.songIds = p.songIds.filter(id => id !== s.id);
     await savePlaylist(p);
@@ -230,8 +238,9 @@ async function addFiles(p, files) {
         songs.set(song.id, song);
       }
       p.songIds.push(song.id);
+      if (q.listId === p.id && shuffle) q.order.push(song.id);
+      sortSongs(p);
       await savePlaylist(p);
-      if (q.listId === p.id) q.order.push(song.id);
       added++;
       if (openId === p.id) render();
     } catch (e) {
@@ -439,6 +448,7 @@ if ('mediaSession' in navigator) {
     const [p, s] = await Promise.all([getAll('playlists'), getAll('songs')]);
     playlists = p.sort((a, b) => a.created - b.created);
     songs = new Map(s.map(x => [x.id, x]));
+    playlists.forEach(sortSongs);
   } catch { toast('Storage is blocked. Turn off Private Browsing and open the app again.', true); }
   paintModes(); render();
 })();
