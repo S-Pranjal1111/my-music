@@ -44,11 +44,15 @@
   <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in song">
   <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
   <div class="controls">
-    <button class="icon toggle" id="shuffle" aria-label="Shuffle" aria-pressed="false"><svg><use href="#i-shuffle"/></svg></button>
     <button class="icon" id="prev" aria-label="Previous song"><svg><use href="#i-prev"/></svg></button>
     <button class="icon" id="play" aria-label="Play"><svg><use href="#i-play"/></svg></button>
     <button class="icon" id="next" aria-label="Next song"><svg><use href="#i-next"/></svg></button>
-    <button class="icon toggle" id="repeat" aria-label="Repeat off"><svg><use href="#i-repeat"/></svg><b id="one" hidden>1</b></button>
+  </div>
+  <div class="modes">
+    <span id="lOrder">Order</span>
+    <div class="seg" role="group" aria-labelledby="lOrder"><button data-order="az">A to Z</button><button data-order="random">Random</button></div>
+    <span id="lLoop">Loop</span>
+    <div class="seg" role="group" aria-labelledby="lLoop"><button data-loop="off">Off</button><button data-loop="all">All songs</button><button data-loop="one">This song</button></div>
   </div>
 </section>
 

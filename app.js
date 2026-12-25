@@ -144,8 +144,8 @@ function playlistView(p) {
     'Tap Add songs, open Downloads, then select only the songs you want here.', el('br'),
     button('btn primary', () => pickSongs(p), 'Add songs'))];
   out.push(el('div', 'actions',
-    button('btn primary', () => { setShuffle(false); playList(p, 0); }, icon('play'), 'Play'),
-    button('btn', () => { setShuffle(true); playList(p, Math.floor(Math.random() * list.length)); }, icon('shuffle'), 'Shuffle')));
+    button('btn primary', () => { setShuffle(false); playList(p, 0); }, icon('play'), 'Play A to Z'),
+    button('btn', () => { setShuffle(true); playList(p, Math.floor(Math.random() * list.length)); }, icon('shuffle'), 'Random')));
   for (const s of list) {
     const row = el('div', 'row song', button('main', () => playList(p, p.songIds.indexOf(s.id)),
       el('span', 'txt', el('span', 'name', s.name), el('span', 'sub', s.duration ? fmt(s.duration) : ''))),
@@ -316,9 +316,14 @@ function setSource(id, u) {
 }
 function nextPos() {
   if (q.pos + 1 < q.order.length) return q.pos + 1;
-  return repeat === 'all' && q.order.length ? 0 : -1;
+  return repeat !== 'off' && q.order.length ? 0 : -1;
 }
 async function prepareNext() {
+  // Random + loop: on the last song, mix a fresh order for the next round.
+  if (shuffle && repeat !== 'off' && q.order.length > 1 && q.pos === q.order.length - 1) {
+    const id = currentId();
+    q.order = [id, ...shuffled(q.order.filter(x => x !== id))]; q.pos = 0;
+  }
   const id = q.order[nextPos()];
   if (ahead?.id === id) return;
   if (ahead) { URL.revokeObjectURL(ahead.url); ahead = null; }
@@ -368,11 +373,10 @@ function setShuffle(on) {
   if (p && id) { setOrder(p, id); prepareNext(); }
   paintModes();
 }
+function setRepeat(mode) { repeat = mode; localStorage.repeat = mode; paintModes(); prepareNext(); }
 function paintModes() {
-  $('shuffle').classList.toggle('on', shuffle); $('shuffle').setAttribute('aria-pressed', shuffle);
-  $('repeat').classList.toggle('on', repeat !== 'off');
-  $('repeat').setAttribute('aria-label', { off: 'Repeat off', all: 'Repeat playlist', one: 'Repeat this song' }[repeat]);
-  $('one').hidden = repeat !== 'one';
+  for (const b of document.querySelectorAll('[data-order]')) b.setAttribute('aria-pressed', (b.dataset.order === 'random') === shuffle);
+  for (const b of document.querySelectorAll('[data-loop]')) b.setAttribute('aria-pressed', b.dataset.loop === repeat);
 }
 function paintPlayer() {
   const s = songs.get(currentId()), p = plById(q.listId);
@@ -433,8 +437,8 @@ $('next').onclick = $('miniNext').onclick = next;
 $('prev').onclick = prev;
 $('miniOpen').onclick = () => { $('now').inert = false; $('now').classList.add('open'); };
 $('nowClose').onclick = closeNow;
-$('shuffle').onclick = () => setShuffle(!shuffle);
-$('repeat').onclick = () => { repeat = { off: 'all', all: 'one', one: 'off' }[repeat]; localStorage.repeat = repeat; paintModes(); prepareNext(); };
+for (const b of document.querySelectorAll('[data-order]')) b.onclick = () => setShuffle(b.dataset.order === 'random');
+for (const b of document.querySelectorAll('[data-loop]')) b.onclick = () => setRepeat(b.dataset.loop);
 if ('mediaSession' in navigator) {
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch {} };
   on('play', () => { if (audio.paused) toggle(); }); on('pause', () => audio.pause());
