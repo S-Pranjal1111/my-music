@@ -1,0 +1,445 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const audio = $('audio');
+
+/* ---------- storage: everything lives on the phone ---------- */
+const dbReady = new Promise((ok, no) => {
+  const r = indexedDB.open('my-music', 1);
+  r.onupgradeneeded = () => {
+    r.result.createObjectStore('playlists', { keyPath: 'id' });
+    r.result.createObjectStore('songs', { keyPath: 'id' });   // name, size, duration
+    r.result.createObjectStore('data', { keyPath: 'id' });    // the audio itself
+  };
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => no(r.error);
+});
+async function tx(stores, mode, fn) {
+  const db = await dbReady;
+  return new Promise((ok, no) => {
+    const t = db.transaction(stores, mode);
+    const req = fn(t);
+    t.oncomplete = () => ok(req && req.result);
+    t.onerror = t.onabort = () => no(t.error || new Error('Storage failed'));
+  });
+}
+const getAll = s => tx([s], 'readonly', t => t.objectStore(s).getAll());
+const savePlaylist = p => tx(['playlists'], 'readwrite', t => { t.objectStore('playlists').put(p); });
+const saveSong = s => tx(['songs'], 'readwrite', t => { t.objectStore('songs').put(s); });
+
+let playlists = [], songs = new Map(), openId = null;
+const plById = id => playlists.find(p => p.id === id);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+/* ---------- small helpers ---------- */
+const fmt = s => {
+  if (!isFinite(s) || s < 0) return '0:00';
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+};
+const count = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
+const COLORS = ['#ff9f6e', '#7fd1ae', '#8fb8ff', '#ffd166', '#e59be0', '#9bd65c', '#6fd3e3', '#ff8fa3'];
+const colorOf = p => COLORS[[...p.id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
+function el(tag, cls, ...kids) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...kids);
+  return e;
+}
+function button(cls, onclick, ...kids) {
+  const b = el('button', cls, ...kids);
+  b.type = 'button'; b.onclick = onclick;
+  return b;
+}
+function icon(name) {
+  const t = document.createElement('template');
+  t.innerHTML = `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  return t.content.firstChild;
+}
+function iconButton(name, label, onclick, cls = '') {
+  const b = button('icon ' + cls, onclick, icon(name));
+  b.setAttribute('aria-label', label);
+  return b;
+}
+function paintCover(e, p) {
+  e.style.setProperty('--c', colorOf(p));
+  e.textContent = [...p.name.trim()][0]?.toUpperCase() || '♪';
+}
+let toastTimer;
+function toast(msg, stay) {
+  $('toast').textContent = msg; $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  if (!stay) toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3500);
+}
+
+/* ---------- dialogs ---------- */
+function ask(build) {
+  return new Promise(done => {
+    const d = $('dlg'), f = $('dlgForm');
+    let result = null;
+    const close = v => { result = v; d.close(); };
+    f.replaceChildren(); f.onsubmit = e => e.preventDefault();
+    build(f, close);
+    d.onclick = e => { if (e.target === d) d.close(); };
+    d.onclose = () => done(result);
+    d.showModal();
+  });
+}
+const askName = (title, value, okText) => ask((f, close) => {
+  const i = el('input');
+  i.value = value; i.maxLength = 200; i.setAttribute('aria-label', 'Name'); i.placeholder = 'Name'; i.autocomplete = 'off';
+  const ok = el('button', 'btn primary', okText);
+  f.onsubmit = e => { e.preventDefault(); if (i.value.trim()) close(i.value.trim()); };
+  f.append(el('h2', '', title), i, el('div', 'dlg-actions', button('btn', () => close(null), 'Cancel'), ok));
+  setTimeout(() => i.focus());
+});
+const confirmBox = (title, text, okText) => ask((f, close) => {
+  f.append(el('h2', '', title), el('p', '', text),
+    el('div', 'dlg-actions', button('btn', () => close(false), 'Cancel'), button('btn danger', () => close(true), okText)));
+});
+const menu = (title, items) => ask((f, close) => {
+  f.append(el('h2', '', title), el('div', 'dlg-menu',
+    ...items.map(([key, label, danger]) => button('btn' + (danger ? ' danger' : ''), () => close(key), label)),
+    button('btn', () => close(null), 'Cancel')));
+});
+
+/* ---------- screens ---------- */
+function render() {
+  const p = plById(openId);
+  $('view').replaceChildren(...(p ? playlistView(p) : homeView()));
+}
+function go(id) { openId = id; render(); scrollTo(0, 0); }
+
+function homeView() {
+  const head = el('div', 'home-head', el('h1', '', 'My Music'), iconButton('plus', 'New playlist', newPlaylist, 'add'));
+  if (!playlists.length) return [head, el('div', 'empty',
+    el('strong', '', 'Make your first playlist'), 'Then pick the songs you want in it from your downloads.', el('br'),
+    button('btn primary', newPlaylist, 'New playlist'))];
+  return [head, ...playlists.map(p => {
+    const c = el('div', 'cover'); paintCover(c, p);
+    return el('div', 'row', button('main', () => go(p.id), c,
+      el('span', 'txt', el('span', 'name', p.name), el('span', 'sub', count(p.songIds.length)))));
+  })];
+}
+
+function playlistView(p) {
+  const list = p.songIds.map(id => songs.get(id)).filter(Boolean);
+  const total = list.reduce((a, s) => a + (s.duration || 0), 0);
+  const out = [
+    el('div', 'bar', iconButton('back', 'All playlists', () => go(null)),
+      iconButton('more', 'Playlist options', () => playlistMenu(p))),
+    el('div', 'home-head pl-head',
+      el('div', 'txt', el('h1', '', p.name), el('span', 'sub', count(list.length) + (total ? ` · ${fmt(total)}` : ''))),
+      iconButton('plus', 'Add songs', () => pickSongs(p), 'add')),
+  ];
+  if (!list.length) return [...out, el('div', 'empty', el('strong', '', 'No songs yet'),
+    'Tap Add songs, open Downloads, then select only the songs you want here.', el('br'),
+    button('btn primary', () => pickSongs(p), 'Add songs'))];
+  out.push(el('div', 'actions',
+    button('btn primary', () => { setShuffle(false); playList(p, 0); }, icon('play'), 'Play'),
+    button('btn', () => { setShuffle(true); playList(p, Math.floor(Math.random() * list.length)); }, icon('shuffle'), 'Shuffle')));
+  for (const s of list) {
+    const row = el('div', 'row song', button('main', () => playList(p, p.songIds.indexOf(s.id)),
+      el('span', 'txt', el('span', 'name', s.name), el('span', 'sub', s.duration ? fmt(s.duration) : ''))),
+      iconButton('more', `Options for ${s.name}`, () => songMenu(p, s)));
+    if (q.listId === p.id && currentId() === s.id) row.classList.add('playing');
+    out.push(row);
+  }
+  return out;
+}
+
+async function newPlaylist() {
+  const name = await askName('New playlist', '', 'Create');
+  if (!name) return;
+  const p = { id: uid(), name, songIds: [], created: Date.now() };
+  try { await savePlaylist(p); } catch { return toast('Couldn’t save the playlist. Your phone may be out of space.'); }
+  playlists.push(p); go(p.id);
+}
+async function playlistMenu(p) {
+  const a = await menu(p.name, [['rename', 'Rename playlist'], ['delete', 'Delete playlist', true]]);
+  if (a === 'rename') {
+    const n = await askName('Rename playlist', p.name, 'Save');
+    if (n) { p.name = n; await savePlaylist(p); render(); paintPlayer(); }
+  } else if (a === 'delete' && await confirmBox(`Delete “${p.name}”?`, 'Its songs leave this app. The files in your Downloads stay.', 'Delete')) {
+    if (q.listId === p.id) stop();
+    const ids = p.songIds;
+    playlists = playlists.filter(x => x !== p);
+    await tx(['playlists'], 'readwrite', t => { t.objectStore('playlists').delete(p.id); });
+    await dropUnused(ids);
+    go(null);
+  }
+}
+async function songMenu(p, s) {
+  const a = await menu(s.name, [['rename', 'Rename song'], ['remove', 'Remove from playlist', true]]);
+  if (a === 'rename') {
+    const n = await askName('Rename song', s.name, 'Save');
+    if (n) { s.name = n; await saveSong(s); render(); paintPlayer(); }
+  } else if (a === 'remove') {
+    p.songIds = p.songIds.filter(id => id !== s.id);
+    await savePlaylist(p);
+    if (q.listId === p.id) dequeue(s.id);
+    await dropUnused([s.id]);
+    render(); toast('Removed from playlist');
+  }
+}
+async function dropUnused(ids) {
+  const gone = ids.filter(id => !playlists.some(p => p.songIds.includes(id)));
+  if (!gone.length) return;
+  gone.forEach(id => songs.delete(id));
+  await tx(['songs', 'data'], 'readwrite', t => gone.forEach(id => { t.objectStore('songs').delete(id); t.objectStore('data').delete(id); }));
+}
+
+/* ---------- adding songs ---------- */
+let pickFor = null;
+function pickSongs(p) { pickFor = p.id; $('picker').value = ''; $('picker').click(); }
+$('picker').onchange = () => addFiles(plById(pickFor), [...$('picker').files]);
+
+const AUDIO_EXT = /\.(mp3|m4a|aac|wav|flac|aiff?|caf|m4b)$/i;
+const TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', m4b: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', flac: 'audio/flac' };
+
+function readDuration(blob) {
+  return new Promise(done => {
+    const a = new Audio(), url = URL.createObjectURL(blob);
+    const end = d => { clearTimeout(t); a.onloadedmetadata = a.onerror = null; a.removeAttribute('src'); URL.revokeObjectURL(url); done(d); };
+    const t = setTimeout(() => end(0), 4000);   // unknown: filled in on first play
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => end(isFinite(a.duration) ? a.duration : 0);
+    a.onerror = () => end(-1);
+    a.src = url; a.load();
+  });
+}
+async function addFiles(p, files) {
+  if (!p || !files.length) return;
+  navigator.storage?.persist?.().catch(() => {});
+  let added = 0, dup = 0, bad = 0, full = false;
+  for (const [i, f] of files.entries()) {
+    toast(`Adding ${i + 1} of ${files.length}…`, true);
+    if (!AUDIO_EXT.test(f.name) && !f.type.startsWith('audio/')) { bad++; continue; }
+    const same = [...songs.values()].find(s => s.file === f.name && s.size === f.size);
+    if (same && p.songIds.includes(same.id)) { dup++; continue; }
+    try {
+      let song = same;
+      if (!song) {
+        const ext = (f.name.match(/\.(\w+)$/) || [])[1]?.toLowerCase();
+        const type = TYPES[ext] || f.type || 'audio/mpeg';
+        const buf = await f.arrayBuffer();
+        const duration = await readDuration(new Blob([buf], { type }));
+        if (duration < 0) { bad++; continue; }
+        song = { id: uid(), file: f.name, name: f.name.replace(AUDIO_EXT, '').replace(/_/g, ' ').trim() || f.name, size: f.size, type, duration };
+        await tx(['songs', 'data'], 'readwrite', t => { t.objectStore('songs').put(song); t.objectStore('data').put({ id: song.id, buf }); });
+        songs.set(song.id, song);
+      }
+      p.songIds.push(song.id);
+      await savePlaylist(p);
+      if (q.listId === p.id) q.order.push(song.id);
+      added++;
+      if (openId === p.id) render();
+    } catch (e) {
+      if (/quota/i.test(e?.name + e?.message)) { full = true; break; }
+      bad++;
+    }
+  }
+  const parts = [added ? `Added ${count(added)}` : 'No songs added'];
+  if (dup) parts.push(`${dup} already here`);
+  if (bad) parts.push(`${bad} couldn’t be opened as audio`);
+  if (full) parts.push('your phone is out of space');
+  toast(parts.join(', '));
+}
+
+/* ---------- player ---------- */
+const q = { listId: null, order: [], pos: -1 };
+let shuffle = localStorage.shuffle === '1', repeat = localStorage.repeat || 'off';
+let loadedId = null, url = null, ahead = null, token = 0, unlocked = false, seeking = false;
+const currentId = () => q.order[q.pos];
+
+const SILENCE = (() => {   // unlocks audio inside the tap, while the song is read from storage
+  const n = 800, v = new DataView(new ArrayBuffer(44 + n));
+  const s = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); v.setUint32(4, 36 + n, true); s(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); s(36, 'data'); v.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+  return URL.createObjectURL(new Blob([v], { type: 'audio/wav' }));
+})();
+
+async function songUrl(id) {
+  const d = await tx(['data'], 'readonly', t => t.objectStore('data').get(id));
+  if (!d) throw new Error('missing');
+  return URL.createObjectURL(new Blob([d.buf], { type: songs.get(id)?.type || 'audio/mpeg' }));
+}
+function shuffled(a) {
+  a = [...a];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function setOrder(p, id) {
+  q.order = shuffle ? [id, ...shuffled(p.songIds.filter(x => x !== id))] : [...p.songIds];
+  q.pos = q.order.indexOf(id);
+}
+function playList(p, index) {
+  const id = p.songIds[index];
+  q.listId = p.id; setOrder(p, id);
+  start();
+}
+async function start() {
+  const id = currentId(), mine = ++token;
+  if (!id) return stop();
+  if (!unlocked) { unlocked = true; audio.src = SILENCE; audio.play().catch(() => {}); }
+  loadedId = null;
+  // The next song is normally ready already, so it can start instantly with the screen locked.
+  if (ahead?.id === id) { setSource(id, ahead.url); ahead = null; }
+  else {
+    audio.pause();
+    paintPlayer(); render();
+    try {
+      const u = await songUrl(id);
+      if (mine !== token) return URL.revokeObjectURL(u);
+      setSource(id, u);
+    } catch { if (mine === token) toast('This song couldn’t be opened. Remove it and add it again.'); return; }
+  }
+  audio.play().catch(e => { if (e.name === 'NotAllowedError') toast('Tap play to start'); });
+  paintPlayer(); render();
+  prepareNext();
+}
+function setSource(id, u) {
+  const old = url;
+  url = u; loadedId = id; audio.src = u;
+  if (old) URL.revokeObjectURL(old);
+}
+function nextPos() {
+  if (q.pos + 1 < q.order.length) return q.pos + 1;
+  return repeat === 'all' && q.order.length ? 0 : -1;
+}
+async function prepareNext() {
+  const id = q.order[nextPos()];
+  if (ahead?.id === id) return;
+  if (ahead) { URL.revokeObjectURL(ahead.url); ahead = null; }
+  if (!id || id === loadedId) return;
+  const mine = token;
+  try {
+    const u = await songUrl(id);
+    if (mine !== token || ahead || q.order[nextPos()] !== id) return URL.revokeObjectURL(u);
+    ahead = { id, url: u };
+  } catch {}
+}
+function next() {
+  const n = nextPos();
+  if (n < 0) { audio.pause(); audio.currentTime = 0; return; }
+  if (q.order[n] === loadedId) { audio.currentTime = 0; audio.play().catch(() => {}); return; }
+  q.pos = n; start();
+}
+function prev() {
+  if (audio.currentTime > 3 || q.pos <= 0) { audio.currentTime = 0; return; }
+  q.pos--; start();
+}
+function toggle() {
+  if (!loadedId) return start();
+  if (audio.paused) audio.play().catch(() => toast('This song couldn’t be played')); else audio.pause();
+}
+function stop() {
+  token++; audio.pause(); audio.removeAttribute('src'); audio.load();
+  if (url) URL.revokeObjectURL(url);
+  if (ahead) URL.revokeObjectURL(ahead.url);
+  url = ahead = loadedId = null; q.listId = null; q.order = []; q.pos = -1;
+  if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; }
+  closeNow(); paintPlayer(); render();
+}
+function dequeue(id) {
+  const i = q.order.indexOf(id);
+  if (i < 0) return;
+  const was = i === q.pos, playing = !audio.paused;
+  q.order.splice(i, 1);
+  if (i < q.pos) q.pos--;
+  if (!was) return prepareNext();
+  if (q.pos >= q.order.length || !playing) return stop();
+  start();
+}
+function setShuffle(on) {
+  shuffle = on; localStorage.shuffle = on ? '1' : '0';
+  const p = plById(q.listId), id = currentId();
+  if (p && id) { setOrder(p, id); prepareNext(); }
+  paintModes();
+}
+function paintModes() {
+  $('shuffle').classList.toggle('on', shuffle); $('shuffle').setAttribute('aria-pressed', shuffle);
+  $('repeat').classList.toggle('on', repeat !== 'off');
+  $('repeat').setAttribute('aria-label', { off: 'Repeat off', all: 'Repeat playlist', one: 'Repeat this song' }[repeat]);
+  $('one').hidden = repeat !== 'one';
+}
+function paintPlayer() {
+  const s = songs.get(currentId()), p = plById(q.listId);
+  $('mini').hidden = !s;
+  if (!s || !p) return;
+  $('miniTitle').textContent = $('nowTitle').textContent = s.name;
+  $('miniList').textContent = $('nowList').textContent = p.name;
+  paintCover($('art'), p);
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
+    title: s.name, artist: p.name, artwork: [{ src: new URL('icon-512.png', location).href, sizes: '512x512', type: 'image/png' }] });
+  paintTime(); paintState();
+}
+function paintState() {
+  const on = !audio.paused && !!loadedId;
+  for (const b of [$('play'), $('miniPlay')]) {
+    b.querySelector('use').setAttribute('href', on ? '#i-pause' : '#i-play');
+    b.setAttribute('aria-label', on ? 'Pause' : 'Play');
+  }
+  if ('mediaSession' in navigator && loadedId) navigator.mediaSession.playbackState = on ? 'playing' : 'paused';
+}
+function paintTime() {
+  const d = (loadedId && isFinite(audio.duration) && audio.duration) || songs.get(currentId())?.duration || 0;
+  const t = seeking ? $('seek').value / 1000 * d : loadedId ? audio.currentTime : 0;
+  const f = d ? Math.min(1, t / d) : 0;
+  if (!seeking) $('seek').value = f * 1000;
+  $('seek').style.setProperty('--p', f * 100 + '%');
+  $('seek').setAttribute('aria-valuetext', `${fmt(t)} of ${fmt(d)}`);
+  $('miniBar').style.transform = `scaleX(${f})`;
+  $('tCur').textContent = fmt(t); $('tDur').textContent = fmt(d);
+}
+function lockScreenTime() {
+  if (!loadedId || !isFinite(audio.duration) || !audio.duration) return;
+  try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: 1 }); } catch {}
+}
+function closeNow() { $('now').classList.remove('open'); $('now').inert = true; }
+
+audio.onplay = audio.onpause = () => { paintState(); lockScreenTime(); };
+audio.ontimeupdate = paintTime;
+audio.onseeked = () => { paintTime(); lockScreenTime(); };
+audio.onloadedmetadata = () => {
+  const s = songs.get(loadedId);
+  if (s && !s.duration && isFinite(audio.duration)) { s.duration = audio.duration; saveSong(s).catch(() => {}); render(); }
+  paintTime(); lockScreenTime();
+};
+audio.onended = () => {
+  if (!loadedId) return;   // the silent unlock clip
+  if (repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); } else next();
+};
+audio.onerror = () => { if (loadedId) toast('This song couldn’t be played'); };
+
+$('seek').oninput = () => { seeking = true; paintTime(); };
+$('seek').onchange = () => {
+  if (loadedId && isFinite(audio.duration)) audio.currentTime = $('seek').value / 1000 * audio.duration;
+  seeking = false;
+};
+$('play').onclick = $('miniPlay').onclick = toggle;
+$('next').onclick = $('miniNext').onclick = next;
+$('prev').onclick = prev;
+$('miniOpen').onclick = () => { $('now').inert = false; $('now').classList.add('open'); };
+$('nowClose').onclick = closeNow;
+$('shuffle').onclick = () => setShuffle(!shuffle);
+$('repeat').onclick = () => { repeat = { off: 'all', all: 'one', one: 'off' }[repeat]; localStorage.repeat = repeat; paintModes(); prepareNext(); };
+if ('mediaSession' in navigator) {
+  const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch {} };
+  on('play', () => { if (audio.paused) toggle(); }); on('pause', () => audio.pause());
+  on('nexttrack', next); on('previoustrack', prev);
+  on('seekto', e => { audio.currentTime = e.seekTime; });
+}
+
+/* ---------- start ---------- */
+(async () => {
+  try {
+    const [p, s] = await Promise.all([getAll('playlists'), getAll('songs')]);
+    playlists = p.sort((a, b) => a.created - b.created);
+    songs = new Map(s.map(x => [x.id, x]));
+  } catch { toast('Storage is blocked. Turn off Private Browsing and open the app again.', true); }
+  paintModes(); render();
+})();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

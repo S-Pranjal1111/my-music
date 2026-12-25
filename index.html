@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="My Music">
+<meta name="theme-color" content="#14181f">
+<title>My Music</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5v14l10.5-7zM16.5 5H19v14h-2.5z" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 5v14L8.500 12zM5 5h2.500v14H5z" fill="currentColor"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.200"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 7h3.500c5 0 6 10 11 10H21M3 17h3.500c1.800 0 3-1.300 4-3M13.500 10c1-1.700 2.200-3 4-3H21M18.500 4.500L21 7l-2.500 2.500M18.500 14.500L21 17l-2.500 2.500"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4 11V9.500A2.500 2.500 0 016.500 7H20M17.500 4.500L20 7l-2.500 2.500M20 13v1.500a2.500 2.500 0 01-2.500 2.500H4M6.500 14.500L4 17l2.500 2.500"/></symbol>
+</svg>
+
+<main id="view"></main>
+
+<div id="mini" hidden>
+  <button id="miniOpen"><span id="miniTitle"></span><span id="miniList"></span></button>
+  <button class="icon" id="miniPlay" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+  <button class="icon" id="miniNext" aria-label="Next song"><svg><use href="#i-next"/></svg></button>
+  <i id="miniBar"></i>
+</div>
+
+<section id="now" aria-label="Now playing" inert>
+  <header><button class="icon" id="nowClose" aria-label="Close player"><svg><use href="#i-down"/></svg></button><span id="nowList"></span><span class="icon"></span></header>
+  <div id="art" class="cover"></div>
+  <h2 id="nowTitle"></h2>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position in song">
+  <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+  <div class="controls">
+    <button class="icon toggle" id="shuffle" aria-label="Shuffle" aria-pressed="false"><svg><use href="#i-shuffle"/></svg></button>
+    <button class="icon" id="prev" aria-label="Previous song"><svg><use href="#i-prev"/></svg></button>
+    <button class="icon" id="play" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+    <button class="icon" id="next" aria-label="Next song"><svg><use href="#i-next"/></svg></button>
+    <button class="icon toggle" id="repeat" aria-label="Repeat off"><svg><use href="#i-repeat"/></svg><b id="one" hidden>1</b></button>
+  </div>
+</section>
+
+<dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+<div id="toast" role="status" hidden></div>
+<input id="picker" type="file" multiple hidden accept="audio/*,.mp3,.m4a,.aac,.wav,.flac">
+<audio id="audio" preload="auto"></audio>
+<script src="app.js"></script>
+</body>
+</html>
