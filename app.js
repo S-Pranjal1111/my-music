@@ -112,11 +112,22 @@ const menu = (title, items) => ask((f, close) => {
 });
 
 /* ---------- screens ---------- */
-function render() {
+let tab = 'lists', drawn = null;
+function render(force) {
+  for (const b of document.querySelectorAll('[data-tab]')) b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+  if (tab === 'get') {   // don't redraw under someone typing just because a song changed
+    if (force || drawn !== 'get') $('view').replaceChildren(...getView());
+    drawn = 'get'; return;
+  }
+  drawn = 'lists';
   const p = plById(openId);
   $('view').replaceChildren(...(p ? playlistView(p) : homeView()));
 }
-function go(id) { openId = id; render(); scrollTo(0, 0); }
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => {
+  if (tab === b.dataset.tab) { if (tab === 'get') get.album = null; else openId = null; }
+  tab = b.dataset.tab; render(true); scrollTo(0, 0);
+};
+function go(id) { tab = 'lists'; openId = id; render(); scrollTo(0, 0); }
 
 function homeView() {
   const head = el('div', 'home-head', el('h1', '', 'My Music'), iconButton('plus', 'New playlist', newPlaylist, 'add'));
@@ -148,7 +159,7 @@ function playlistView(p) {
     button('btn', () => { setShuffle(true); playList(p, Math.floor(Math.random() * list.length)); }, icon('shuffle'), 'Random')));
   for (const s of list) {
     const row = el('div', 'row song', button('main', () => playList(p, p.songIds.indexOf(s.id)),
-      el('span', 'txt', el('span', 'name', s.name), el('span', 'sub', s.duration ? fmt(s.duration) : ''))),
+      el('span', 'txt', el('span', 'name', s.name), el('span', 'sub', [s.artist, s.duration ? fmt(s.duration) : ''].filter(Boolean).join(' · ')))),
       iconButton('more', `Options for ${s.name}`, () => songMenu(p, s)));
     if (q.listId === p.id && currentId() === s.id) row.classList.add('playing');
     out.push(row);
@@ -156,12 +167,14 @@ function playlistView(p) {
   return out;
 }
 
-async function newPlaylist() {
+async function newPlaylist(stay) {
   const name = await askName('New playlist', '', 'Create');
   if (!name) return;
   const p = { id: uid(), name, songIds: [], created: Date.now() };
   try { await savePlaylist(p); } catch { return toast('Couldn’t save the playlist. Your phone may be out of space.'); }
-  playlists.push(p); go(p.id);
+  playlists.push(p);
+  if (stay === true) return p;
+  go(p.id);
 }
 async function playlistMenu(p) {
   const a = await menu(p.name, [['rename', 'Rename playlist'], ['delete', 'Delete playlist', true]]);
@@ -216,7 +229,7 @@ function readDuration(blob) {
     a.src = url; a.load();
   });
 }
-async function addFiles(p, files) {
+async function addFiles(p, files, extra) {   // extra: artist and source of a song from Get Music
   if (!p || !files.length) return;
   navigator.storage?.persist?.().catch(() => {});
   let added = 0, dup = 0, bad = 0, full = false;
@@ -233,7 +246,7 @@ async function addFiles(p, files) {
         const buf = await f.arrayBuffer();
         const duration = await readDuration(new Blob([buf], { type }));
         if (duration < 0) { bad++; continue; }
-        song = { id: uid(), file: f.name, name: f.name.replace(AUDIO_EXT, '').replace(/_/g, ' ').trim() || f.name, size: f.size, type, duration };
+        song = { id: uid(), file: f.name, name: f.name.replace(AUDIO_EXT, '').replace(/_/g, ' ').trim() || f.name, size: f.size, type, ...extra, duration: duration || extra?.length || 0 };
         await tx(['songs', 'data'], 'readwrite', t => { t.objectStore('songs').put(song); t.objectStore('data').put({ id: song.id, buf }); });
         songs.set(song.id, song);
       }
@@ -242,7 +255,7 @@ async function addFiles(p, files) {
       sortSongs(p);
       await savePlaylist(p);
       added++;
-      if (openId === p.id) render();
+      if (tab === 'lists' && openId === p.id) render();
     } catch (e) {
       if (/quota/i.test(e?.name + e?.message)) { full = true; break; }
       bad++;
@@ -253,6 +266,7 @@ async function addFiles(p, files) {
   if (bad) parts.push(`${bad} couldn’t be opened as audio`);
   if (full) parts.push('your phone is out of space');
   toast(parts.join(', '));
+  return added + dup;
 }
 
 /* ---------- player ---------- */
@@ -386,7 +400,7 @@ function paintPlayer() {
   $('miniList').textContent = $('nowList').textContent = p.name;
   paintCover($('art'), p);
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
-    title: s.name, artist: p.name, artwork: [{ src: new URL('icon-512.png', location).href, sizes: '512x512', type: 'image/png' }] });
+    title: s.name, artist: s.artist || p.name, artwork: [{ src: new URL('icon-512.png', location).href, sizes: '512x512', type: 'image/png' }] });
   paintTime(); paintState();
 }
 function paintState() {
