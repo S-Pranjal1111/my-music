@@ -61,6 +61,9 @@ h1{font-size:32px;line-height:1.15;font-weight:750;overflow-wrap:anywhere;text-w
 .lead{color:var(--soft);margin-bottom:14px}
 h2.part{font-size:20px;margin:34px 0 4px}
 .search{display:flex;gap:10px}
+.head-btns{display:flex;gap:6px;flex:none}
+.find{position:sticky;top:0;z-index:1;gap:4px;margin:calc(-12px - env(safe-area-inset-top)) 0 6px -10px;padding:calc(env(safe-area-inset-top) + 12px) 0 8px;background:var(--bg)}
+#mini,#tabs,#now,#toast{z-index:2}
 .field,.search input{min-width:0;flex:1;width:100%;font:inherit;color:inherit;background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:0 14px;height:48px;-webkit-appearance:none;appearance:none;-webkit-user-select:text;user-select:text}
 .chips{display:flex;gap:8px;overflow-x:auto;margin:14px -20px 6px;padding:0 20px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}

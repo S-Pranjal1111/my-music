@@ -112,25 +112,77 @@ const menu = (title, items) => ask((f, close) => {
 });
 
 /* ---------- screens ---------- */
-let tab = 'lists', drawn = null;
+let tab = 'lists', drawn = null, find = null;   // find: the text being searched, or null when search is closed
 function render(force) {
   for (const b of document.querySelectorAll('[data-tab]')) b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   if (tab === 'get') {   // don't redraw under someone typing just because a song changed
     if (force || drawn !== 'get') $('view').replaceChildren(...getView());
     drawn = 'get'; return;
   }
+  if (find !== null) {   // keep the box, and the keyboard, while results change
+    if (force || drawn !== 'find') $('view').replaceChildren(...findView()); else paintFound();
+    drawn = 'find'; return;
+  }
   drawn = 'lists';
   const p = plById(openId);
   $('view').replaceChildren(...(p ? playlistView(p) : homeView()));
 }
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => {
-  if (tab === b.dataset.tab) { if (tab === 'get') get.album = null; else openId = null; }
+  if (tab === b.dataset.tab) { if (tab === 'get') get.album = null; else openId = find = null; }
   tab = b.dataset.tab; render(true); scrollTo(0, 0);
 };
-function go(id) { tab = 'lists'; openId = id; render(); scrollTo(0, 0); }
+function go(id) { tab = 'lists'; openId = id; find = null; render(); scrollTo(0, 0); }
+
+/* ---------- search the songs on the phone ---------- */
+const plain = s => (s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const searchButton = () => iconButton('search', 'Search your music', openFind);
+function openFind() { find = ''; render(true); scrollTo(0, 0); $('findBox').focus(); }
+function findView() {
+  const input = el('input');
+  Object.assign(input, { id: 'findBox', type: 'search', value: find, placeholder: 'Song, artist or playlist', enterKeyHint: 'search', autocomplete: 'off', spellcheck: false });
+  input.setAttribute('aria-label', 'Search your music');
+  input.oninput = () => { find = input.value; paintFound(); };
+  const form = el('form', 'search find', iconButton('back', 'Close search', () => { find = null; render(); scrollTo(0, 0); }), input);
+  form.onsubmit = e => { e.preventDefault(); input.blur(); };
+  const results = el('div'); results.id = 'found'; results.append(...foundRows());
+  return [form, results];
+}
+function paintFound() { $('found').replaceChildren(...foundRows()); }
+function foundRows() {
+  const words = plain(find).split(/\s+/).filter(Boolean);
+  const hit = text => words.every(w => plain(text).includes(w));
+  const out = [], seen = new Set(), found = [];
+  if (words.length) for (const p of playlists) if (hit(p.name)) {
+    const c = el('div', 'cover'); paintCover(c, p);
+    out.push(el('div', 'row', button('main', () => go(p.id), c,
+      el('span', 'txt', el('span', 'name', p.name), el('span', 'sub', `Playlist · ${count(p.songIds.length)}`)))));
+  }
+  // A song in several playlists is listed once: from the playlist playing now, else the one open, else the first.
+  const rank = p => p.id === q.listId ? 0 : p.id === openId ? 1 : 2;
+  for (const p of [...playlists].sort((a, b) => rank(a) - rank(b))) for (const id of p.songIds) {
+    const s = songs.get(id);
+    if (!s || seen.has(id) || !hit(`${s.name} ${s.artist || ''}`)) continue;
+    seen.add(id); found.push([p, s]);
+  }
+  found.sort((a, b) => byName.compare(a[1].name, b[1].name));
+  for (const [p, s] of found) {
+    const row = el('div', 'row song', button('main', () => playList(p, p.songIds.indexOf(s.id)),
+      el('span', 'txt', el('span', 'name', s.name), el('span', 'sub', [s.artist, p.name].filter(Boolean).join(' · ')))),
+      iconButton('more', `Options for ${s.name}`, () => songMenu(p, s)));
+    if (q.listId === p.id && currentId() === s.id) row.classList.add('playing');
+    out.push(row);
+  }
+  if (!out.length) out.push(el('div', 'empty', el('strong', '', words.length ? 'Not on your phone' : 'No songs yet'),
+    words.length ? 'Check the spelling, or look for it in Get Music.' : 'Add songs to a playlist and they’ll show up here.'));
+  if (words.length) out.push(button('btn wide', () => {
+    get.text = find.trim(); get.genre = -1; get.album = null; tab = 'get'; findAlbums(); scrollTo(0, 0);
+  }, icon('get'), 'Search Get Music'));
+  return out;
+}
 
 function homeView() {
-  const head = el('div', 'home-head', el('h1', '', 'My Music'), iconButton('plus', 'New playlist', newPlaylist, 'add'));
+  const head = el('div', 'home-head', el('h1', '', 'My Music'),
+    el('div', 'head-btns', searchButton(), iconButton('plus', 'New playlist', newPlaylist, 'add')));
   if (!playlists.length) return [head, el('div', 'empty',
     el('strong', '', 'Make your first playlist'), 'Then pick the songs you want in it from your downloads.', el('br'),
     button('btn primary', newPlaylist, 'New playlist'))];
@@ -146,7 +198,7 @@ function playlistView(p) {
   const total = list.reduce((a, s) => a + (s.duration || 0), 0);
   const out = [
     el('div', 'bar', iconButton('back', 'All playlists', () => go(null)),
-      iconButton('more', 'Playlist options', () => playlistMenu(p))),
+      el('div', 'head-btns', searchButton(), iconButton('more', 'Playlist options', () => playlistMenu(p)))),
     el('div', 'home-head pl-head',
       el('div', 'txt', el('h1', '', p.name), el('span', 'sub', count(list.length) + (total ? ` · ${fmt(total)}` : ''))),
       iconButton('plus', 'Add songs', () => pickSongs(p), 'add')),
@@ -251,7 +303,7 @@ async function addFiles(p, files, extra) {   // extra: artist and source of a so
         songs.set(song.id, song);
       }
       p.songIds.push(song.id);
-      if (q.listId === p.id && shuffle) q.order.push(song.id);
+      if (q.listId === p.id && shuffle) { q.order.push(song.id); prepareNext(); }
       sortSongs(p);
       await savePlaylist(p);
       added++;
@@ -272,7 +324,9 @@ async function addFiles(p, files, extra) {   // extra: artist and source of a so
 /* ---------- player ---------- */
 const q = { listId: null, order: [], pos: -1 };
 let shuffle = localStorage.shuffle === '1', repeat = localStorage.repeat || 'off';
-let loadedId = null, url = null, ahead = null, token = 0, unlocked = false, seeking = false;
+let loadedId = null, url = null, ahead = null, token = 0, unlocked = false, seeking = false, lastTime = 0;
+// Tells iOS this is a music app, so it keeps playing in the background.
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
 const currentId = () => q.order[q.pos];
 
 const SILENCE = (() => {   // unlocks audio inside the tap, while the song is read from storage
@@ -325,7 +379,8 @@ async function start() {
 }
 function setSource(id, u) {
   const old = url;
-  url = u; loadedId = id; audio.src = u;
+  audio.pause();
+  url = u; loadedId = id; lastTime = 0; audio.src = u;
   if (old) URL.revokeObjectURL(old);
 }
 function nextPos() {
@@ -338,6 +393,7 @@ async function prepareNext() {
     const id = currentId();
     q.order = [id, ...shuffled(q.order.filter(x => x !== id))]; q.pos = 0;
   }
+  setLoop();
   const id = q.order[nextPos()];
   if (ahead?.id === id) return;
   if (ahead) { URL.revokeObjectURL(ahead.url); ahead = null; }
@@ -349,14 +405,30 @@ async function prepareNext() {
     ahead = { id, url: u };
   } catch {}
 }
+/* When a song reaches its real end, iOS closes the app's sound and won't let a Home Screen app
+   open it again in the background, so the next song would stay silent. So while another song is
+   due, the current one is set to loop: it never ends, it jumps back to 0:00, and that jump is
+   the signal to swap in the next song. */
+function setLoop() { audio.loop = !!loadedId && (repeat === 'one' || nextPos() >= 0); }
+function seekTo(t) {
+  const d = audio.duration;
+  if (audio.loop && isFinite(d)) t = Math.min(t, Math.max(0, d - 0.3));
+  lastTime = t; audio.currentTime = t;   // lastTime first, so our own jumps never look like a loop
+}
+function watchForLoop() {
+  const from = lastTime, to = audio.currentTime;
+  lastTime = to;
+  if (!loadedId || !audio.loop || audio.paused || to > 5 || from - to < Math.min(1, audio.duration / 2 || 1)) return;
+  if (repeat !== 'one' && q.order[nextPos()] !== loadedId) next();
+}
 function next() {
   const n = nextPos();
-  if (n < 0) { audio.pause(); audio.currentTime = 0; return; }
-  if (q.order[n] === loadedId) { audio.currentTime = 0; audio.play().catch(() => {}); return; }
+  if (n < 0) { audio.pause(); seekTo(0); return; }
+  if (q.order[n] === loadedId) { seekTo(0); audio.play().catch(() => {}); return; }
   q.pos = n; start();
 }
 function prev() {
-  if (audio.currentTime > 3 || q.pos <= 0) { audio.currentTime = 0; return; }
+  if (audio.currentTime > 3 || q.pos <= 0) { seekTo(0); return; }
   q.pos--; start();
 }
 function toggle() {
@@ -428,7 +500,8 @@ function lockScreenTime() {
 function closeNow() { $('now').classList.remove('open'); $('now').inert = true; }
 
 audio.onplay = audio.onpause = () => { paintState(); lockScreenTime(); };
-audio.ontimeupdate = paintTime;
+audio.onseeking = watchForLoop;
+audio.ontimeupdate = () => { watchForLoop(); paintTime(); };
 audio.onseeked = () => { paintTime(); lockScreenTime(); };
 audio.onloadedmetadata = () => {
   const s = songs.get(loadedId);
@@ -437,13 +510,13 @@ audio.onloadedmetadata = () => {
 };
 audio.onended = () => {
   if (!loadedId) return;   // the silent unlock clip
-  if (repeat === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); } else next();
+  if (repeat === 'one') { seekTo(0); audio.play().catch(() => {}); } else next();
 };
 audio.onerror = () => { if (loadedId) toast('This song couldn’t be played'); };
 
 $('seek').oninput = () => { seeking = true; paintTime(); };
 $('seek').onchange = () => {
-  if (loadedId && isFinite(audio.duration)) audio.currentTime = $('seek').value / 1000 * audio.duration;
+  if (loadedId && isFinite(audio.duration)) seekTo($('seek').value / 1000 * audio.duration);
   seeking = false;
 };
 $('play').onclick = $('miniPlay').onclick = toggle;
@@ -455,9 +528,14 @@ for (const b of document.querySelectorAll('[data-order]')) b.onclick = () => set
 for (const b of document.querySelectorAll('[data-loop]')) b.onclick = () => setRepeat(b.dataset.loop);
 if ('mediaSession' in navigator) {
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch {} };
-  on('play', () => { if (audio.paused) toggle(); }); on('pause', () => audio.pause());
-  on('nexttrack', next); on('previoustrack', prev);
-  on('seekto', e => { audio.currentTime = e.seekTime; });
+  const controls = () => {
+    on('play', () => { if (audio.paused) toggle(); }); on('pause', () => audio.pause());
+    on('nexttrack', next); on('previoustrack', prev);
+    on('seekbackward', null); on('seekforward', null);
+    on('seekto', e => seekTo(e.seekTime));
+  };
+  controls();
+  audio.addEventListener('playing', controls);   // iPhone can forget the next and previous buttons between songs
 }
 
 /* ---------- start ---------- */
