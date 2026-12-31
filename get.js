@@ -39,6 +39,7 @@ async function findAlbums(nextPage) {
   paintGet();
 }
 async function openAlbum(a) {
+  if (!get.album) get.scroll = scrollY;
   const mine = get.album = { id: a.identifier, title: one(a.title), artist: one(a.creator), tracks: null, error: false };
   render(true); scrollTo(0, 0);
   try {
@@ -59,7 +60,15 @@ async function openAlbum(a) {
   if (get.album === mine) paintGet();
 }
 const seconds = l => l ? String(l).split(':').reduce((t, n) => t * 60 + (+n || 0), 0) : 0;
-function paintGet() { if (tab === 'get') render(true); }
+function paintGet() {
+  if (tab !== 'get') return;
+  const box = $('getBox');
+  if (!box || get.album) return render(true);
+  // Only the results change, so the keyboard, the styles row and the scroll position stay put.
+  if (document.activeElement !== box) box.value = get.text;
+  $('getResults').replaceChildren(...resultRows());
+  document.querySelectorAll('.chips button').forEach((b, i) => b.setAttribute('aria-pressed', get.genre === i));
+}
 
 /* ---------- download into a playlist ---------- */
 const savedIn = (p, src) => !!p && p.songIds.some(id => songs.get(id)?.src === src);
@@ -77,7 +86,7 @@ async function download(t) {
   if (downloads.has(t.src) || savedIn(p, t.src)) return;
   const have = [...songs.values()].find(s => s.src === t.src);
   if (have) {   // already on the phone for another playlist
-    p.songIds.push(have.id); sortSongs(p); await savePlaylist(p); paintDownloads(); return toast(`Added to ${p.name}`);
+    p.songIds.push(have.id); enqueue(p, have.id); sortSongs(p); await savePlaylist(p); paintDownloads(); return toast(`Added to ${p.name}`);
   }
   downloads.set(t.src, 0); paintDownloads();
   try {
@@ -114,25 +123,20 @@ function getView() {
 function searchView() {
   if (get.state === 'new') setTimeout(findAlbums);
   const input = el('input');
-  Object.assign(input, { type: 'search', value: get.text, placeholder: 'Artist, song or style', enterKeyHint: 'search', autocomplete: 'off' });
+  Object.assign(input, { id: 'getBox', type: 'search', value: get.text, placeholder: 'Artist, song or style', enterKeyHint: 'search', autocomplete: 'off' });
   input.setAttribute('aria-label', 'Search free music');
   input.oninput = () => { get.text = input.value; };
   const form = el('form', 'search', input, el('button', 'btn primary', 'Search'));
   form.onsubmit = e => { e.preventDefault(); input.blur(); get.genre = get.text.trim() ? -1 : 0; findAlbums(); };
   const chips = el('div', 'chips', ...GENRES.map(([name], i) => {
-    const b = button('', () => { get.text = ''; get.genre = i; findAlbums(); }, name);
+    const b = button('', () => { get.text = input.value = ''; get.genre = i; findAlbums(); }, name);
     b.setAttribute('aria-pressed', get.genre === i); return b;
   }));
   const out = [el('div', 'home-head', el('h1', '', 'Get Music')),
     el('p', 'lead', 'Free songs the artists allow you to download. No ads.'), form, chips];
-  for (const a of get.albums) out.push(el('div', 'row', button('main', () => openAlbum(a),
-    el('span', 'txt', el('span', 'name', one(a.title) || a.identifier), el('span', 'sub', one(a.creator) || 'Unknown artist')))));
-  if (get.state === 'loading' || get.state === 'new') out.push(el('p', 'empty', 'Looking for music…'));
-  else if (get.state === 'error') out.push(el('div', 'empty', el('strong', '', 'Couldn’t reach the music library'),
-    'Check your internet. Songs you’ve saved still play.', el('br'), button('btn', () => findAlbums(get.page > 0), 'Try again')));
-  else if (!get.albums.length) out.push(el('div', 'empty', el('strong', '', 'Nothing found'), 'Try a style, like piano or rock. Chart hits aren’t in this library.'));
-  else if (get.more) out.push(button('btn wide', () => findAlbums(true), 'Show more'));
-  out.push(el('h2', 'part', 'Already on your phone'), el('p', 'lead', 'Add songs from your Downloads.'),
+  const results = el('div'); results.id = 'getResults'; results.append(...resultRows());
+  out.push(results,
+    el('h2', 'part', 'Already on your phone'), el('p', 'lead', 'Add songs from your Downloads.'),
     button('btn wide', addFromPhone, icon('plus'), 'Choose files'),
     el('h2', 'part', 'More free music sites'), el('p', 'lead', 'Download there, then tap Choose files here.'),
     ...SITES.map(([name, about, href]) => {
@@ -142,8 +146,19 @@ function searchView() {
     }));
   return out;
 }
+function resultRows() {
+  const out = [];
+  for (const a of get.albums) out.push(el('div', 'row', button('main', () => openAlbum(a),
+    el('span', 'txt', el('span', 'name', one(a.title) || a.identifier), el('span', 'sub', one(a.creator) || 'Unknown artist')))));
+  if (get.state === 'loading' || get.state === 'new') out.push(el('p', 'empty', 'Looking for music…'));
+  else if (get.state === 'error') out.push(el('div', 'empty', el('strong', '', 'Couldn’t reach the music library'),
+    'Check your internet. Songs you’ve saved still play.', el('br'), button('btn', () => findAlbums(get.page > 0), 'Try again')));
+  else if (!get.albums.length) out.push(el('div', 'empty', el('strong', '', 'Nothing found'), 'Try a style, like piano or rock. Chart hits aren’t in this library.'));
+  else if (get.more) out.push(button('btn wide', () => findAlbums(true), 'Show more'));
+  return out;
+}
 function albumView(a) {
-  const out = [el('div', 'bar', iconButton('back', 'Back to search', () => { get.album = null; render(true); scrollTo(0, 0); })),
+  const out = [el('div', 'bar', iconButton('back', 'Back to search', () => { get.album = null; render(true); scrollTo(0, get.scroll || 0); })),
     el('div', 'pl-head', el('h1', '', a.title), el('span', 'sub', a.artist))];
   if (a.error) return [...out, el('div', 'empty', el('strong', '', 'Couldn’t open this album'), 'Check your internet and try again.', el('br'),
     button('btn', () => openAlbum({ identifier: a.id, title: a.title, creator: a.artist }), 'Try again'))];

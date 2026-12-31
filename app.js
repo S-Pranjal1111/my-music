@@ -3,18 +3,27 @@ const $ = id => document.getElementById(id);
 const audio = $('audio');
 
 /* ---------- storage: everything lives on the phone ---------- */
-const dbReady = new Promise((ok, no) => {
+let dbReady = null;
+const openDb = () => new Promise((ok, no) => {
   const r = indexedDB.open('my-music', 1);
   r.onupgradeneeded = () => {
     r.result.createObjectStore('playlists', { keyPath: 'id' });
     r.result.createObjectStore('songs', { keyPath: 'id' });   // name, size, duration
     r.result.createObjectStore('data', { keyPath: 'id' });    // the audio itself
   };
-  r.onsuccess = () => ok(r.result);
+  r.onsuccess = () => { r.result.onclose = () => { dbReady = null; }; ok(r.result); };
   r.onerror = () => no(r.error);
 });
-async function tx(stores, mode, fn) {
-  const db = await dbReady;
+async function tx(...job) {
+  try { return await runTx(...job); }
+  catch (e) {   // iPhone can drop the storage connection while the app is in the background: connect again once
+    if (/quota/i.test(e?.name + e?.message)) throw e;
+    dbReady = null;
+    return runTx(...job);
+  }
+}
+async function runTx(stores, mode, fn) {
+  const db = await (dbReady ||= openDb());
   return new Promise((ok, no) => {
     const t = db.transaction(stores, mode);
     const req = fn(t);
@@ -303,7 +312,7 @@ async function addFiles(p, files, extra) {   // extra: artist and source of a so
         songs.set(song.id, song);
       }
       p.songIds.push(song.id);
-      if (q.listId === p.id && shuffle) { q.order.push(song.id); prepareNext(); }
+      enqueue(p, song.id);
       sortSongs(p);
       await savePlaylist(p);
       added++;
@@ -328,6 +337,72 @@ let loadedId = null, url = null, ahead = null, token = 0, unlocked = false, seek
 // Tells iOS this is a music app, so it keeps playing in the background.
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
 const currentId = () => q.order[q.pos];
+
+/* Calls, alarms, Siri and other apps pause the music without asking. wantPlay remembers that the
+   listener still wants it, and cutOff that something else stopped it, so it can carry on after.
+   A pause the listener made, or headphones coming out, never starts the music again by itself. */
+let wantPlay = false, cutOff = 0, pausedAt = 0, retries = [];
+const session = navigator.audioSession;
+function play() {
+  wantPlay = true;
+  return audio.play().catch(e => {
+    if (!wantPlay || e.name !== 'NotAllowedError') return;   // other errors reach audio.onerror
+    if (document.hidden) cutOff ||= Date.now(); else if (!cutOff) toast('Tap play to start');
+  });
+}
+function pause() { wantPlay = false; carriedOn(); audio.pause(); }
+function carriedOn() { cutOff = 0; retries.forEach(clearTimeout); retries = []; }
+function carryOn() {
+  if (!cutOff || !wantPlay || !audio.paused) return;
+  if (loadedId) play(); else start(resumeAt);
+}
+function carryOnSoon() {   // iPhone may need a moment before it hands the sound back
+  retries.forEach(clearTimeout);
+  retries = [0, 700, 2000, 5000].map(ms => setTimeout(carryOn, ms));
+}
+session?.addEventListener?.('statechange', () => {
+  if (session.state === 'interrupted') {
+    if (wantPlay && loadedId && (!audio.paused || Date.now() - pausedAt < 2000)) cutOff ||= Date.now();
+  } else if (cutOff) carryOnSoon();
+});
+function pausedBySystem() {
+  if (!wantPlay || !loadedId || !audio.paused || audio.ended) return;
+  pausedAt = Date.now();
+  if (!session || session.state === 'interrupted') cutOff ||= pausedAt;
+}
+function onReturn() {   // back in the app
+  if (document.hidden) return savePlace();
+  if (cutOff && Date.now() - cutOff < 30 * 60000) carryOnSoon();
+  // Sometimes iPhone says a song is playing when it is stuck: load it again at the same place.
+  const id = loadedId, t = audio.currentTime;
+  if (id && wantPlay && !audio.paused) setTimeout(() => {
+    if (loadedId === id && wantPlay && !audio.paused && !audio.seeking && !document.hidden && audio.currentTime === t) start(t);
+  }, 2500);
+}
+document.addEventListener('visibilitychange', onReturn);
+addEventListener('pageshow', onReturn);
+addEventListener('pagehide', savePlace);
+
+/* ---------- remember the place, for when iPhone closes the app ---------- */
+let resumeAt = 0, startAt = 0, savedAt = 0;
+const position = () => loadedId ? startAt || audio.currentTime : resumeAt;
+function savePlace() {
+  savedAt = Date.now();
+  try {
+    if (currentId()) localStorage.place = JSON.stringify({ listId: q.listId, order: q.order, pos: q.pos, time: position() });
+    else localStorage.removeItem('place');
+  } catch {}
+}
+function restorePlace() {
+  try {
+    const s = JSON.parse(localStorage.place || 'null'), p = plById(s?.listId), id = s?.order[s.pos];
+    if (!p || !p.songIds.includes(id)) return;
+    q.listId = p.id;
+    if (shuffle) { q.order = s.order.filter(x => p.songIds.includes(x)); q.pos = q.order.indexOf(id); } else setOrder(p, id);
+    resumeAt = +s.time || 0;
+    paintPlayer();
+  } catch {}
+}
 
 const SILENCE = (() => {   // unlocks audio inside the tap, while the song is read from storage
   const n = 800, v = new DataView(new ArrayBuffer(44 + n));
@@ -357,30 +432,51 @@ function playList(p, index) {
   q.listId = p.id; setOrder(p, id);
   start();
 }
-async function start() {
+async function start(at = 0) {   // at: seconds into the song
   const id = currentId(), mine = ++token;
   if (!id) return stop();
+  wantPlay = true; resumeAt = at;
   if (!unlocked) { unlocked = true; audio.src = SILENCE; audio.play().catch(() => {}); }
-  loadedId = null;
+  loadedId = null; startAt = 0;
   // The next song is normally ready already, so it can start instantly with the screen locked.
-  if (ahead?.id === id) { setSource(id, ahead.url); ahead = null; }
+  if (ahead?.id === id) { setSource(id, ahead.url, at); ahead = null; }
   else {
     audio.pause();
     paintPlayer(); render();
     try {
       const u = await songUrl(id);
       if (mine !== token) return URL.revokeObjectURL(u);
-      setSource(id, u);
-    } catch { if (mine === token) toast('This song couldn’t be opened. Remove it and add it again.'); return; }
+      setSource(id, u, at);
+    } catch (e) {
+      if (mine !== token) return;
+      if (e.message === 'missing') return skipBad();
+      wantPlay = false; paintState();
+      return toast('Your songs couldn’t be opened. Close the app fully and open it again.');
+    }
   }
-  audio.play().catch(e => { if (e.name === 'NotAllowedError') toast('Tap play to start'); });
-  paintPlayer(); render();
+  if (wantPlay) play();   // unless paused while it was loading
+  paintPlayer(); render(); savePlace();
   prepareNext();
 }
-function setSource(id, u) {
+let bad = 0, reloaded = null;   // songs that failed in a row, and the one already tried twice
+function skipBad() {
+  const name = songs.get(currentId())?.name, n = nextPos();
+  loadedId = null; resumeAt = 0; bad++;
+  if (n < 0 || n === q.pos || bad >= q.order.length) { bad = 0; wantPlay = false; audio.pause(); paintState(); return toast(`“${name}” couldn’t be played. Remove it and add it again.`); }
+  toast(`Skipped “${name}”. It couldn’t be played.`);
+  q.pos = n; start();
+}
+function songFailed() {
+  if (!loadedId) return;
+  const t = position();
+  if (!wantPlay) { loadedId = null; resumeAt = t; return paintState(); }   // loads fresh on the next play
+  if (reloaded === loadedId) return skipBad();
+  reloaded = loadedId; start(t);
+}
+function setSource(id, u, at) {
   const old = url;
   audio.pause();
-  url = u; loadedId = id; lastTime = 0; audio.src = u;
+  url = u; loadedId = id; lastTime = 0; startAt = at; audio.src = u;
   if (old) URL.revokeObjectURL(old);
 }
 function nextPos() {
@@ -411,6 +507,8 @@ async function prepareNext() {
    the signal to swap in the next song. */
 function setLoop() { audio.loop = !!loadedId && (repeat === 'one' || nextPos() >= 0); }
 function seekTo(t) {
+  t = Math.max(0, t); startAt = 0;
+  if (!loadedId) { resumeAt = t; return paintTime(); }
   const d = audio.duration;
   if (audio.loop && isFinite(d)) t = Math.min(t, Math.max(0, d - 0.3));
   lastTime = t; audio.currentTime = t;   // lastTime first, so our own jumps never look like a loop
@@ -423,25 +521,28 @@ function watchForLoop() {
 }
 function next() {
   const n = nextPos();
-  if (n < 0) { audio.pause(); seekTo(0); return; }
-  if (q.order[n] === loadedId) { seekTo(0); audio.play().catch(() => {}); return; }
+  if (n < 0) { pause(); seekTo(0); return; }
+  if (q.order[n] === loadedId) { seekTo(0); play(); return; }
   q.pos = n; start();
 }
 function prev() {
-  if (audio.currentTime > 3 || q.pos <= 0) { seekTo(0); return; }
+  if (position() > 3 || q.pos <= 0) { seekTo(0); return; }
   q.pos--; start();
 }
 function toggle() {
-  if (!loadedId) return start();
-  if (audio.paused) audio.play().catch(() => toast('This song couldn’t be played')); else audio.pause();
+  if (!loadedId) return start(resumeAt);
+  if (audio.paused) play(); else pause();
 }
 function stop() {
-  token++; audio.pause(); audio.removeAttribute('src'); audio.load();
+  token++; pause(); resumeAt = startAt = 0; audio.removeAttribute('src'); audio.load();
   if (url) URL.revokeObjectURL(url);
   if (ahead) URL.revokeObjectURL(ahead.url);
   url = ahead = loadedId = null; q.listId = null; q.order = []; q.pos = -1;
   if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; }
-  closeNow(); paintPlayer(); render();
+  closeNow(); paintPlayer(); render(); savePlace();
+}
+function enqueue(p, id) {   // A to Z order is handled by sortSongs
+  if (q.listId === p.id && shuffle && !q.order.includes(id)) { q.order.push(id); prepareNext(); }
 }
 function dequeue(id) {
   const i = q.order.indexOf(id);
@@ -450,6 +551,7 @@ function dequeue(id) {
   q.order.splice(i, 1);
   if (i < q.pos) q.pos--;
   if (!was) return prepareNext();
+  if (q.pos >= q.order.length && repeat !== 'off') q.pos = 0;
   if (q.pos >= q.order.length || !playing) return stop();
   start();
 }
@@ -485,7 +587,7 @@ function paintState() {
 }
 function paintTime() {
   const d = (loadedId && isFinite(audio.duration) && audio.duration) || songs.get(currentId())?.duration || 0;
-  const t = seeking ? $('seek').value / 1000 * d : loadedId ? audio.currentTime : 0;
+  const t = seeking ? $('seek').value / 1000 * d : position();
   const f = d ? Math.min(1, t / d) : 0;
   if (!seeking) $('seek').value = f * 1000;
   $('seek').style.setProperty('--p', f * 100 + '%');
@@ -499,26 +601,35 @@ function lockScreenTime() {
 }
 function closeNow() { $('now').classList.remove('open'); $('now').inert = true; }
 
-audio.onplay = audio.onpause = () => { paintState(); lockScreenTime(); };
+audio.onplay = () => { paintState(); lockScreenTime(); };
+audio.onpause = () => { pausedBySystem(); paintState(); lockScreenTime(); if (loadedId) savePlace(); };
+audio.onplaying = () => { if (!loadedId) return; carriedOn(); };
 audio.onseeking = watchForLoop;
-audio.ontimeupdate = () => { watchForLoop(); paintTime(); };
+audio.ontimeupdate = () => { watchForLoop(); paintTime();
+  if (loadedId && audio.currentTime > 1 && !startAt) bad = 0, reloaded = null;
+  if (loadedId && Date.now() - savedAt > 4000) savePlace();
+};
 audio.onseeked = () => { paintTime(); lockScreenTime(); };
 audio.onloadedmetadata = () => {
+  if (loadedId && startAt) seekTo(startAt);
   const s = songs.get(loadedId);
   if (s && !s.duration && isFinite(audio.duration)) { s.duration = audio.duration; saveSong(s).catch(() => {}); render(); }
   paintTime(); lockScreenTime();
 };
 audio.onended = () => {
   if (!loadedId) return;   // the silent unlock clip
-  if (repeat === 'one') { seekTo(0); audio.play().catch(() => {}); } else next();
+  if (repeat === 'one') { seekTo(0); play(); } else next();
 };
-audio.onerror = () => { if (loadedId) toast('This song couldn’t be played'); };
+audio.onerror = songFailed;
 
 $('seek').oninput = () => { seeking = true; paintTime(); };
-$('seek').onchange = () => {
-  if (loadedId && isFinite(audio.duration)) seekTo($('seek').value / 1000 * audio.duration);
+function seekDone() {   // a drag back to where it began sends no "change", so lifting the finger counts too
+  if (!seeking) return;
   seeking = false;
-};
+  const d = loadedId ? audio.duration : songs.get(currentId())?.duration;
+  if (d && isFinite(d)) seekTo($('seek').value / 1000 * d); else paintTime();
+}
+for (const e of ['change', 'pointerup', 'pointercancel', 'touchend']) $('seek').addEventListener(e, seekDone);
 $('play').onclick = $('miniPlay').onclick = toggle;
 $('next').onclick = $('miniNext').onclick = next;
 $('prev').onclick = prev;
@@ -529,7 +640,7 @@ for (const b of document.querySelectorAll('[data-loop]')) b.onclick = () => setR
 if ('mediaSession' in navigator) {
   const on = (a, f) => { try { navigator.mediaSession.setActionHandler(a, f); } catch {} };
   const controls = () => {
-    on('play', () => { if (audio.paused) toggle(); }); on('pause', () => audio.pause());
+    on('play', () => { if (audio.paused) toggle(); }); on('pause', pause);
     on('nexttrack', next); on('previoustrack', prev);
     on('seekbackward', null); on('seekforward', null);
     on('seekto', e => seekTo(e.seekTime));
@@ -546,6 +657,6 @@ if ('mediaSession' in navigator) {
     songs = new Map(s.map(x => [x.id, x]));
     playlists.forEach(sortSongs);
   } catch { toast('Storage is blocked. Turn off Private Browsing and open the app again.', true); }
-  paintModes(); render();
+  restorePlace(); paintModes(); render();
 })();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
