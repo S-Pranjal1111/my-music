@@ -339,40 +339,60 @@ try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } ca
 const currentId = () => q.order[q.pos];
 
 /* Calls, alarms, Siri and other apps pause the music without asking. wantPlay remembers that the
-   listener still wants it, and cutOff that something else stopped it, so it can carry on after.
-   A pause the listener made, or headphones coming out, never starts the music again by itself. */
-let wantPlay = false, cutOff = 0, pausedAt = 0, retries = [];
+   listener still wants it, and cutOff when something else stopped it. The music then carries on if:
+   - it was short, like a video opened by mistake (SHORT), or
+   - it was a call or the like: iPhone itself says the music may resume, or this app was on
+     screen when it began, which rules out a video opened in another app.
+   After a longer video it stays paused. So does a pause the listener made, or headphones coming out. */
+const SHORT = 5000;
+let wantPlay = false, cutOff = 0, cutEnd = 0, likeCall = false, pausedAt = 0, hiddenAt = 0, ourPlay = false, retries = [];
 const session = navigator.audioSession;
 function play() {
   wantPlay = true;
+  if (audio.paused) ourPlay = true;
   return audio.play().catch(e => {
     if (!wantPlay || e.name !== 'NotAllowedError') return;   // other errors reach audio.onerror
-    if (document.hidden) cutOff ||= Date.now(); else if (!cutOff) toast('Tap play to start');
+    if (!document.hidden) { if (!cutOff) toast('Tap play to start'); }
+    else if (!cutOff) { cutBegan(); likeCall = true; }   // not allowed in the background: try again in the app
   });
 }
 function pause() { wantPlay = false; carriedOn(); audio.pause(); }
-function carriedOn() { cutOff = 0; retries.forEach(clearTimeout); retries = []; }
+function carriedOn() { cutOff = cutEnd = 0; likeCall = false; retries.forEach(clearTimeout); retries = []; }
+function cutBegan() {
+  if (cutOff) return;
+  cutOff = Date.now(); cutEnd = 0;
+  likeCall = !document.hidden || cutOff - hiddenAt < 500;   // a call can cover the app as it starts
+}
+const mayCarryOn = () => !!cutOff && (likeCall || (cutEnd || Date.now()) - cutOff <= SHORT);
 function carryOn() {
-  if (!cutOff || !wantPlay || !audio.paused) return;
+  if (!wantPlay || !audio.paused || !mayCarryOn()) return;
   if (loadedId) play(); else start(resumeAt);
 }
 function carryOnSoon() {   // iPhone may need a moment before it hands the sound back
   retries.forEach(clearTimeout);
-  retries = [0, 700, 2000, 5000].map(ms => setTimeout(carryOn, ms));
+  retries = [0, 250, 700, 1500, 3000, 5000].map(ms => setTimeout(carryOn, ms));
 }
 session?.addEventListener?.('statechange', () => {
   if (session.state === 'interrupted') {
-    if (wantPlay && loadedId && (!audio.paused || Date.now() - pausedAt < 2000)) cutOff ||= Date.now();
-  } else if (cutOff) carryOnSoon();
+    if (wantPlay && loadedId && (!audio.paused || Date.now() - pausedAt < 2000)) cutBegan();
+    cutEnd = 0;
+  } else if (cutOff) { cutEnd ||= Date.now(); if (mayCarryOn()) carryOnSoon(); }
 });
 function pausedBySystem() {
   if (!wantPlay || !loadedId || !audio.paused || audio.ended) return;
   pausedAt = Date.now();
-  if (!session || session.state === 'interrupted') cutOff ||= pausedAt;
+  if (!session || session.state === 'interrupted') cutBegan();
+}
+function playBegan() {   // iPhone starts the song itself when it says the music may resume, as after a call
+  const byPhone = !ourPlay;
+  ourPlay = false;
+  if (!byPhone || !loadedId) return;
+  wantPlay = true;
+  if (cutOff) { likeCall = true; cutEnd ||= Date.now(); carryOnSoon(); }   // in case its own try fails
 }
 function onReturn() {   // back in the app
-  if (document.hidden) return savePlace();
-  if (cutOff && Date.now() - cutOff < 30 * 60000) carryOnSoon();
+  if (document.hidden) { hiddenAt = Date.now(); return savePlace(); }
+  if (mayCarryOn() && Date.now() - (cutEnd || Date.now()) < 30 * 60000) carryOnSoon();
   // Sometimes iPhone says a song is playing when it is stuck: load it again at the same place.
   const id = loadedId, t = audio.currentTime;
   if (id && wantPlay && !audio.paused) setTimeout(() => {
@@ -601,9 +621,9 @@ function lockScreenTime() {
 }
 function closeNow() { $('now').classList.remove('open'); $('now').inert = true; }
 
-audio.onplay = () => { paintState(); lockScreenTime(); };
+audio.onplay = () => { playBegan(); paintState(); lockScreenTime(); };
 audio.onpause = () => { pausedBySystem(); paintState(); lockScreenTime(); if (loadedId) savePlace(); };
-audio.onplaying = () => { if (!loadedId) return; carriedOn(); };
+audio.onplaying = () => { if (loadedId && !audio.paused) carriedOn(); };
 audio.onseeking = watchForLoop;
 audio.ontimeupdate = () => { watchForLoop(); paintTime();
   if (loadedId && audio.currentTime > 1 && !startAt) bad = 0, reloaded = null;
