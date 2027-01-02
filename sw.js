@@ -1,5 +1,5 @@
 // Keeps the app itself on the phone so it opens with no internet. Change VERSION when files change.
-const VERSION = 'my-music-8';
+const VERSION = 'my-music-9';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'get.js', 'share.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));

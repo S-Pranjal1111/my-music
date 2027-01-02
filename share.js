@@ -78,20 +78,42 @@ async function shareSongs(list) {   // true once everything has been handed over
     const dlg = $('dlg');
     let at = 0, files = null, mine = 0, over = false;
     dlg.addEventListener('close', () => { over = true; files = null; }, { once: true });
-    const info = el('p'), go = button('btn primary', () => send()), skip = button('btn', () => step(at + 1));
-    const label = () => many ? `Share part ${at + 1} of ${parts.length}` : 'Share';
-    const ready = () => { go.disabled = false; go.textContent = label(); };
+    let viaFiles = false;
+    const info = el('p'), choices = el('div', 'dlg-menu');
+    const go = button('btn primary', send), skip = button('btn', () => step(at + 1));
+    const cancel = button('btn', () => close(false), 'Cancel');
+    /* LocalSend hides itself when songs come straight from a web app: it only accepts real files, and
+       iPhone hands web songs over as plain data (localsend/localsend issue 2470). It does show up in
+       the Files app, so the LocalSend way saves the songs there first. */
+    function choose() {
+      info.textContent = `${count(list.length)}, ${size(bytesOf(list))}. How do you want to send ${list.length === 1 ? 'it' : 'them'}?`;
+      choices.replaceChildren(button('btn primary', () => begin(true), 'LocalSend'),
+        button('btn', () => begin(false), 'AirDrop, WhatsApp, more'), cancel);
+    }
+    function begin(way) { viaFiles = way; choices.replaceChildren(go, skip, cancel); step(0); }
     function step(n) {
-      if (n >= parts.length) return close(true);
+      if (n >= parts.length) return viaFiles ? finish() : close(true);
       at = n; files = null; prepare();
+    }
+    function finish() {   // the songs are in Files: LocalSend can take them all at once from there
+      mine++; files = null;
+      const open = el('a', 'btn primary', 'Open Files');
+      open.href = 'shareddocuments://';
+      info.textContent = 'Now open the Files app and go to the folder you saved to. Tap ⋯, Select, then pick the songs. Tap Share and choose LocalSend.';
+      choices.replaceChildren(open, button('btn', () => close(true), 'Done'));
+    }
+    function paint(ready) {
+      const part = parts[at], n = many ? ` part ${at + 1} of ${parts.length}` : '';
+      const text = (viaFiles ? 'Save' : 'Share') + (n || (viaFiles ? ' songs' : ''));
+      go.disabled = !ready; if (ready) go.textContent = text;
+      info.textContent = (viaFiles ? 'LocalSend needs the songs in the Files app first. Tap the button, choose Save to Files and pick a folder.' : 'Tap Share, then pick where to send.')
+        + (many ? ` Your iPhone can’t take them all in one go. This part: ${count(part.length)}, ${size(bytesOf(part))}. ${viaFiles ? 'Save every part to the same folder.' : 'Pick the same app each time.'}` : '');
+      skip.hidden = !many; skip.textContent = at + 1 < parts.length ? 'Go to next part' : viaFiles ? 'Go on' : 'Done';
     }
     async function prepare() {
       const job = ++mine, part = parts[at], got = [];
       const gone = () => over || !dlg.open || job !== mine;
-      go.disabled = true;
-      info.textContent = `${count(part.length)}, ${size(bytesOf(part))}.` + (many ? ' Your iPhone can’t take them all in one go, so they go in parts. Pick the same app each time.' : '');
-      skip.hidden = !many;
-      skip.textContent = at + 1 < parts.length ? 'Go to next part' : 'Done';
+      paint(false);
       for (const [i, s] of part.entries()) {
         go.textContent = `Getting ready… ${i + 1} of ${part.length}`;
         try {
@@ -102,27 +124,25 @@ async function shareSongs(list) {   // true once everything has been handed over
       }
       if (got.length < part.length) toast(`${count(part.length - got.length)} couldn’t be opened and won’t be sent.`);
       if (!got.length) { go.textContent = 'Nothing to share'; return; }
-      files = got; ready();
-      if (at === 0 && !many) send(true);   // straight to the share sheet when iPhone still allows it
+      files = got; paint(true);
     }
-    async function send(auto) {
+    async function send() {
       if (!files || over || !dlg.open) return;
       const job = mine;
       go.disabled = true; go.textContent = 'Opening…';
       // iPhone sometimes never reports back, so the button must not stay stuck.
-      const timer = setTimeout(() => { if (job === mine && files) ready(); }, 6000);
+      const timer = setTimeout(() => { if (!over && job === mine && files) paint(true); }, 6000);
       try {
         await navigator.share({ files });   // files only: a title would be sent as an extra text
         if (!over && job === mine) step(at + 1);
       } catch (e) {
         if (over || job !== mine) return;
-        ready();
-        if (e.name === 'AbortError' || (auto && e.name === 'NotAllowedError')) return;   // closed the sheet, or needs a fresh tap
+        paint(true);
+        if (e.name === 'AbortError') return;   // closed the share sheet
         toast(e.name === 'InvalidStateError' ? 'iPhone is still busy with the last share. Close My Music fully and open it again.' : 'iPhone couldn’t share these. Try fewer songs.');
       } finally { clearTimeout(timer); }
     }
-    f.append(el('h2', '', `Share ${list.length === 1 ? `“${list[0].name}”` : count(list.length)}`), info,
-      el('div', 'dlg-menu', go, skip, button('btn', () => close(false), 'Cancel')));
-    prepare();
+    f.append(el('h2', '', `Share ${list.length === 1 ? `“${list[0].name}”` : count(list.length)}`), info, choices);
+    choose();
   }) === true;
 }
