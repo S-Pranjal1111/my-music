@@ -128,6 +128,10 @@ function render(force) {
     if (force || drawn !== 'get') $('view').replaceChildren(...getView());
     drawn = 'get'; return;
   }
+  if (pick) {
+    if (force || drawn !== 'pick') $('view').replaceChildren(...pickView());
+    drawn = 'pick'; return;
+  }
   if (find !== null) {   // keep the box, and the keyboard, while results change
     if (force || drawn !== 'find') $('view').replaceChildren(...findView()); else paintFound();
     drawn = 'find'; return;
@@ -137,10 +141,10 @@ function render(force) {
   $('view').replaceChildren(...(p ? playlistView(p) : homeView()));
 }
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => {
-  if (tab === b.dataset.tab) { if (tab === 'get') get.album = null; else openId = find = null; }
+  if (tab === b.dataset.tab) { if (tab === 'get') get.album = null; else openId = find = pick = null; }
   tab = b.dataset.tab; render(true); scrollTo(0, 0);
 };
-function go(id) { tab = 'lists'; openId = id; find = null; render(); scrollTo(0, 0); }
+function go(id) { tab = 'lists'; openId = id; find = pick = null; render(); scrollTo(0, 0); }
 
 /* ---------- search the songs on the phone ---------- */
 const plain = s => (s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -191,7 +195,7 @@ function foundRows() {
 
 function homeView() {
   const head = el('div', 'home-head', el('h1', '', 'My Music'),
-    el('div', 'head-btns', searchButton(), iconButton('plus', 'New playlist', newPlaylist, 'add')));
+    el('div', 'head-btns', searchButton(), ...(songs.size ? [shareButton()] : []), iconButton('plus', 'New playlist', newPlaylist, 'add')));
   if (!playlists.length) return [head, el('div', 'empty',
     el('strong', '', 'Make your first playlist'), 'Then pick the songs you want in it from your downloads.', el('br'),
     button('btn primary', newPlaylist, 'New playlist'))];
@@ -238,8 +242,9 @@ async function newPlaylist(stay) {
   go(p.id);
 }
 async function playlistMenu(p) {
-  const a = await menu(p.name, [['rename', 'Rename playlist'], ['delete', 'Delete playlist', true]]);
-  if (a === 'rename') {
+  const a = await menu(p.name, [...(p.songIds.length ? [['share', 'Share songs']] : []), ['rename', 'Rename playlist'], ['delete', 'Delete playlist', true]]);
+  if (a === 'share') openPick(p.id);
+  else if (a === 'rename') {
     const n = await askName('Rename playlist', p.name, 'Save');
     if (n) { p.name = n; await savePlaylist(p); render(); paintPlayer(); }
   } else if (a === 'delete' && await confirmBox(`Delete “${p.name}”?`, 'Its songs leave this app. The files in your Downloads stay.', 'Delete')) {
@@ -252,8 +257,9 @@ async function playlistMenu(p) {
   }
 }
 async function songMenu(p, s) {
-  const a = await menu(s.name, [['rename', 'Rename song'], ['remove', 'Remove from playlist', true]]);
-  if (a === 'rename') {
+  const a = await menu(s.name, [['share', 'Share song'], ['rename', 'Rename song'], ['remove', 'Remove from playlist', true]]);
+  if (a === 'share') shareSongs([s]);
+  else if (a === 'rename') {
     const n = await askName('Rename song', s.name, 'Save');
     if (n) { s.name = n; await saveSong(s); playlists.forEach(sortSongs); render(); paintPlayer(); }
   } else if (a === 'remove') {
@@ -655,6 +661,7 @@ $('next').onclick = $('miniNext').onclick = next;
 $('prev').onclick = prev;
 $('miniOpen').onclick = () => { $('now').inert = false; $('now').classList.add('open'); };
 $('nowClose').onclick = closeNow;
+$('nowShare').onclick = () => { const s = songs.get(currentId()); if (s) shareSongs([s]); };
 for (const b of document.querySelectorAll('[data-order]')) b.onclick = () => setShuffle(b.dataset.order === 'random');
 for (const b of document.querySelectorAll('[data-loop]')) b.onclick = () => setRepeat(b.dataset.loop);
 if ('mediaSession' in navigator) {

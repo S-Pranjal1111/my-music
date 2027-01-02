@@ -63,6 +63,14 @@ h2.part{font-size:20px;margin:34px 0 4px}
 .search{display:flex;gap:10px}
 .head-btns{display:flex;gap:6px;flex:none}
 .find{position:sticky;top:0;z-index:1;gap:4px;margin:calc(-12px - env(safe-area-inset-top)) 0 6px -10px;padding:calc(env(safe-area-inset-top) + 12px) 0 8px;background:var(--bg)}
+button:disabled{opacity:.45}
+.pick-head{display:block;border-bottom:1px solid var(--line)}
+.pick-top{display:flex;align-items:center;gap:4px}.pick-top .name{font-size:20px;font-weight:700}
+.pick-head .actions{margin:8px 0 4px 10px}
+.tick{width:28px;height:28px;flex:none;border:2px solid var(--soft);border-radius:50%;display:grid;place-items:center}
+.tick svg{width:20px;height:20px;stroke-width:3;visibility:hidden}
+[aria-checked=true] .tick{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+[aria-checked=true] .tick svg{visibility:visible}
 #mini,#tabs,#now,#toast{z-index:2}
 .field,.search input{min-width:0;flex:1;width:100%;font:inherit;color:inherit;background:var(--raise);border:1px solid var(--line);border-radius:14px;padding:0 14px;height:48px;-webkit-appearance:none;appearance:none;-webkit-user-select:text;user-select:text}
 .chips{display:flex;gap:8px;overflow-x:auto;margin:14px -20px 6px;padding:0 20px;scrollbar-width:none}
@@ -81,7 +89,7 @@ dialog h2{font-size:20px;margin-bottom:8px;overflow-wrap:anywhere}
 dialog p{color:var(--soft)}
 dialog input{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-top:8px;-webkit-user-select:text;user-select:text}
 .dlg-actions{display:flex;gap:10px;margin-top:20px}.dlg-actions .btn{flex:1;background:var(--line)}.dlg-actions .primary{background:var(--accent)}
-.dlg-menu{display:grid;gap:8px;margin-top:14px}.dlg-menu .btn{background:var(--line)}
+.dlg-menu{display:grid;gap:8px;margin-top:14px}.dlg-menu .btn{background:var(--line)}.dlg-menu .primary{background:var(--accent)}
 .btn.danger{color:var(--danger)}
 #toast{position:fixed;left:20px;right:20px;margin:auto;width:fit-content;max-width:calc(100% - 40px);bottom:calc(env(safe-area-inset-bottom) + 148px);background:var(--ink);color:var(--bg);border-radius:14px;padding:11px 18px;font-weight:600;font-size:15px}
 @media (prefers-reduced-motion:reduce){#now,#now.open{transition:none}}
